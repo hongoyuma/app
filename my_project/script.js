@@ -170,18 +170,41 @@ document.addEventListener('DOMContentLoaded', async () => {
             languageList.innerHTML = '';
             languages.forEach(lang => {
                 const li = document.createElement('li');
-                li.textContent = lang.name;
                 li.classList.add('language-box');
                 li.style.cursor = 'pointer';
-                li.addEventListener('click', () => {
-                    showProgramList(lang);
+                li.style.display = 'flex';
+                li.style.alignItems = 'center';
+                li.style.justifyContent = 'space-between';
+                
+                // 言語名
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = lang.name;
+                nameSpan.style.flex = '1';
+                li.appendChild(nameSpan);
+                
+                // クイズボタン
+                const quizBtn = document.createElement('button');
+                quizBtn.textContent = '📝 クイズ';
+                quizBtn.style.marginLeft = '8px';
+                quizBtn.style.marginRight = '8px';
+                quizBtn.style.padding = '4px 8px';
+                quizBtn.style.background = '#007bff';
+                quizBtn.style.color = 'white';
+                quizBtn.style.border = 'none';
+                quizBtn.style.borderRadius = '4px';
+                quizBtn.style.cursor = 'pointer';
+                quizBtn.style.fontSize = '0.85em';
+                quizBtn.addEventListener('click', async (e) => {
+                    e.stopPropagation();
+                    await generateLanguageQuiz(lang);
                 });
-
+                li.appendChild(quizBtn);
+                
                 // 削除ボタン追加（基本は非表示、liにホバーしたときだけ表示）
                 const deleteBtn = document.createElement('button');
                 deleteBtn.innerHTML = '&times;'; // ×マーク
                 deleteBtn.title = '削除';
-                deleteBtn.style.marginLeft = '12px';
+                deleteBtn.style.marginLeft = '4px';
                 deleteBtn.style.background = 'transparent';
                 deleteBtn.style.color = '#b30000';
                 deleteBtn.style.border = 'none';
@@ -218,6 +241,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 });
                 li.appendChild(deleteBtn);
+                
+                // 言語名クリックでプログラム一覧表示
+                nameSpan.addEventListener('click', () => {
+                    showProgramList(lang);
+                });
 
                 languageList.appendChild(li);
             });
@@ -229,6 +257,145 @@ document.addEventListener('DOMContentLoaded', async () => {
             languageList.innerHTML = '<li>言語の取得に失敗しました。</li>';
         }
         // await fetchAndShowTags(); // ←この行は不要
+    }
+    
+    // 言語全体のクイズを生成する関数（リトライ対応）
+    async function generateLanguageQuiz(language) {
+        // ローディングモーダルを表示するヘルパー
+        function createLoadingModal() {
+            const loadingModal = document.createElement('div');
+            loadingModal.style.position = 'fixed';
+            loadingModal.style.top = '0';
+            loadingModal.style.left = '0';
+            loadingModal.style.width = '100%';
+            loadingModal.style.height = '100%';
+            loadingModal.style.background = 'rgba(0, 0, 0, 0.5)';
+            loadingModal.style.display = 'flex';
+            loadingModal.style.alignItems = 'center';
+            loadingModal.style.justifyContent = 'center';
+            loadingModal.style.zIndex = '10000';
+            
+            const loadingContent = document.createElement('div');
+            loadingContent.style.background = 'white';
+            loadingContent.style.padding = '28px';
+            loadingContent.style.borderRadius = '8px';
+            loadingContent.style.textAlign = 'center';
+            loadingContent.innerHTML = `
+                <div style="font-size: 36px; margin-bottom: 12px;">⏳</div>
+                <p style="font-size: 16px; color: #333; margin: 0;">クイズを生成中...</p>
+                <p style="font-size: 12px; color: #999; margin-top: 6px;">しばらくお待ちください（失敗した場合は自動で再試行します）</p>
+            `;
+            loadingModal.appendChild(loadingContent);
+            return loadingModal;
+        }
+
+        const loadingModal = createLoadingModal();
+        document.body.appendChild(loadingModal);
+
+        // プログラム取得
+        try {
+            const progRes = await fetch(`/languages/${language.id}/programs`);
+            if (!progRes.ok) {
+                document.body.removeChild(loadingModal);
+                alert('プログラムの取得に失敗しました');
+                return;
+            }
+            const programs = await progRes.json();
+            if (!programs || programs.length === 0) {
+                document.body.removeChild(loadingModal);
+                alert('この言語にはプログラムがありません');
+                return;
+            }
+
+            const combinedCode = programs.map((p, i) => `// プログラム ${i+1}: ${p.title}\n${p.code}`).join('\n\n');
+
+            // クイズ生成を呼び出し
+            try {
+                const resp = await fetch('/ai/generate_quiz', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: combinedCode, n_questions: 10 })
+                });
+
+                document.body.removeChild(loadingModal);
+                
+                if (!resp.ok) {
+                    alert(`エラー: ${resp.status}`);
+                    return;
+                }
+
+                const body = await resp.json();
+                if (body.error) {
+                    alert(body.error);
+                } else if (body.quiz && body.quiz.length > 0) {
+                    showLanguageQuizModal(language.name, body.quiz);
+                } else {
+                    alert('クイズを生成できませんでした。');
+                }
+            } catch (err) {
+                document.body.removeChild(loadingModal);
+                alert(`取得失敗: ${err}`);
+            }
+        } catch (err) {
+            if (document.body.contains(loadingModal)) document.body.removeChild(loadingModal);
+            alert(`プログラムの取得失敗: ${err}`);
+        }
+    }
+    
+    // 言語別クイズ表示モーダル
+    function showLanguageQuizModal(languageName, quizzes) {
+        // モーダルを作成
+        const modal = document.createElement('div');
+        modal.style.position = 'fixed';
+        modal.style.left = '0';
+        modal.style.top = '0';
+        modal.style.width = '100vw';
+        modal.style.height = '100vh';
+        modal.style.background = 'rgba(0,0,0,0.5)';
+        modal.style.display = 'flex';
+        modal.style.alignItems = 'center';
+        modal.style.justifyContent = 'center';
+        modal.style.zIndex = '9999';
+        
+        const container = document.createElement('div');
+        container.style.background = '#fff';
+        container.style.borderRadius = '8px';
+        container.style.padding = '20px';
+        container.style.maxWidth = '90vw';
+        container.style.maxHeight = '90vh';
+        container.style.overflowY = 'auto';
+        container.style.minWidth = '500px';
+        
+        // タイトル
+        const title = document.createElement('h2');
+        title.textContent = `${languageName} - クイズ`;
+        title.style.marginTop = '0';
+        container.appendChild(title);
+        
+        // クイズコンテナ
+        const quizContainer = document.createElement('div');
+        container.appendChild(quizContainer);
+        
+        // 閉じるボタン
+        const closeBtn = document.createElement('button');
+        closeBtn.textContent = '閉じる';
+        closeBtn.style.marginTop = '20px';
+        closeBtn.style.padding = '8px 16px';
+        closeBtn.style.background = '#6c757d';
+        closeBtn.style.color = 'white';
+        closeBtn.style.border = 'none';
+        closeBtn.style.borderRadius = '4px';
+        closeBtn.style.cursor = 'pointer';
+        closeBtn.addEventListener('click', () => {
+            document.body.removeChild(modal);
+        });
+        container.appendChild(closeBtn);
+        
+        modal.appendChild(container);
+        document.body.appendChild(modal);
+        
+        // クイズを表示
+        displayQuizUI(quizContainer, quizzes);
     }
 
     // 言語追加フォームの送信
@@ -521,7 +688,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 li.appendChild(tagsSpan);
             }
 
-            // AI 操作用ボタン (説明 / クイズ)
+            // AI 操作用ボタン
             const aiControls = document.createElement('div');
             aiControls.style.marginTop = '8px';
             const explainBtn = document.createElement('button');
@@ -563,10 +730,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                 aiResult.style.display = '';
                 aiResult.textContent = 'クイズを生成中...';
                 try {
-                    const resp = await fetch('/ai/generate_quiz', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: program.code, n_questions: 3 }) });
+                    const resp = await fetch('/ai/generate_quiz', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: program.code, n_questions: 10 }) });
                     if (resp.ok) {
                         const body = await resp.json();
-                        displayQuizUI(aiResult, body.quiz);
+                        if (body.error) {
+                            aiResult.textContent = body.error;
+                        } else if (body.quiz && body.quiz.length > 0) {
+                            displayQuizUI(aiResult, body.quiz);
+                        } else {
+                            aiResult.textContent = 'クイズを生成できませんでした。';
+                        }
                     } else {
                         aiResult.textContent = `エラー: ${resp.status}`;
                     }
@@ -758,163 +931,236 @@ document.addEventListener('DOMContentLoaded', async () => {
         let currentQuizIndex = 0;
         let score = 0;
     
-    const quizContainer = document.createElement('div');
-    quizContainer.style.padding = '12px';
-    quizContainer.style.background = '#fffbf0';
-    quizContainer.style.borderRadius = '6px';
-    quizContainer.style.border = '1px solid #ffd700';
-    
-    function displayCurrentQuiz() {
-        quizContainer.innerHTML = '';
-        if (currentQuizIndex >= quizzes.length) {
-            // クイズ完了
-            const resultDiv = document.createElement('div');
-            resultDiv.style.textAlign = 'center';
-            resultDiv.style.padding = '16px';
-            resultDiv.innerHTML = `<h3 style="color:#28a745; margin:0;">🎉 クイズ完了！</h3>
-                                 <p style="font-size:1.2em; margin:8px 0;">正解数: <strong>${score}/${quizzes.length}</strong></p>
-                                 <button id="quiz-reset" style="padding:8px 16px; background:#007bff; color:white; border:none; border-radius:4px; cursor:pointer;">もう一度</button>`;
-            quizContainer.appendChild(resultDiv);
-            document.getElementById('quiz-reset').addEventListener('click', () => {
-                currentQuizIndex = 0;
-                score = 0;
-                displayCurrentQuiz();
-            });
-            return;
-        }
+        const quizContainer = document.createElement('div');
+        quizContainer.style.padding = '12px';
+        quizContainer.style.background = '#fffbf0';
+        quizContainer.style.borderRadius = '6px';
+        quizContainer.style.border = '1px solid #ffd700';
         
-        const quiz = quizzes[currentQuizIndex];
-        
-        // タイトル
-        const titleDiv = document.createElement('div');
-        titleDiv.style.marginBottom = '12px';
-        titleDiv.innerHTML = `<strong>問題 ${currentQuizIndex + 1}/${quizzes.length}</strong>
-                            <div style="width:100%; background:#e0e0e0; height:4px; border-radius:2px; margin:8px 0;">
-                                <div style="width:${(currentQuizIndex + 1) * 100 / quizzes.length}%; background:#007bff; height:100%; border-radius:2px;"></div>
-                            </div>`;
-        quizContainer.appendChild(titleDiv);
-        
-        // 質問
-        const questionDiv = document.createElement('div');
-        questionDiv.style.marginBottom = '12px';
-        questionDiv.style.fontSize = '1em';
-        questionDiv.style.lineHeight = '1.4';
-        questionDiv.innerHTML = `<strong>Q: ${escapeHtml(quiz.question)}</strong>`;
-        quizContainer.appendChild(questionDiv);
-        
-        // 回答エリア
-        const answerDiv = document.createElement('div');
-        answerDiv.style.marginBottom = '12px';
-        
-        if (quiz.type === 'fill') {
-            // 穴埋め: テキスト入力
-            const inputDiv = document.createElement('div');
-            inputDiv.style.marginBottom = '8px';
-            const input = document.createElement('input');
-            input.type = 'text';
-            input.placeholder = quiz.hint || '答えを入力してください';
-            input.style.width = '100%';
-            input.style.padding = '8px';
-            input.style.boxSizing = 'border-box';
-            input.style.border = '1px solid #ccc';
-            input.style.borderRadius = '4px';
-            inputDiv.appendChild(input);
-            answerDiv.appendChild(inputDiv);
-            
-            // 送信ボタン
-            const submitBtn = document.createElement('button');
-            submitBtn.textContent = '回答';
-            submitBtn.style.padding = '8px 16px';
-            submitBtn.style.background = '#28a745';
-            submitBtn.style.color = 'white';
-            submitBtn.style.border = 'none';
-            submitBtn.style.borderRadius = '4px';
-            submitBtn.style.cursor = 'pointer';
-            submitBtn.style.width = '100%';
-            submitBtn.addEventListener('click', () => {
-                const userAnswer = input.value.trim();
-                const correctAnswer = quiz.answer.trim();
-                const isCorrect = userAnswer.toLowerCase() === correctAnswer.toLowerCase();
-                
-                showResult(isCorrect, correctAnswer);
-            });
-            answerDiv.appendChild(submitBtn);
-        } else if (quiz.type === 'mcq') {
-            // 選択肢
-            const choicesDiv = document.createElement('div');
-            quiz.choices.forEach((choice, idx) => {
-                const choiceBtn = document.createElement('button');
-                choiceBtn.textContent = choice;
-                choiceBtn.style.display = 'block';
-                choiceBtn.style.width = '100%';
-                choiceBtn.style.padding = '10px';
-                choiceBtn.style.marginBottom = '6px';
-                choiceBtn.style.background = '#f8f9fa';
-                choiceBtn.style.border = '1px solid #ddd';
-                choiceBtn.style.borderRadius = '4px';
-                choiceBtn.style.cursor = 'pointer';
-                choiceBtn.style.textAlign = 'left';
-                choiceBtn.style.fontSize = '0.95em';
-                choiceBtn.addEventListener('mouseover', () => {
-                    choiceBtn.style.background = '#e7f3ff';
+        function displayCurrentQuiz() {
+            quizContainer.innerHTML = '';
+            if (currentQuizIndex >= quizzes.length) {
+                // クイズ完了
+                const resultDiv = document.createElement('div');
+                resultDiv.style.textAlign = 'center';
+                resultDiv.style.padding = '16px';
+                resultDiv.innerHTML = `<h3 style="color:#28a745; margin:0;">🎉 クイズ完了！</h3>
+                                     <p style="font-size:1.2em; margin:8px 0;">正解数: <strong>${score}/${quizzes.length}</strong></p>
+                                     <button id="quiz-reset" style="padding:8px 16px; background:#007bff; color:white; border:none; border-radius:4px; cursor:pointer;">もう一度</button>`;
+                quizContainer.appendChild(resultDiv);
+                document.getElementById('quiz-reset').addEventListener('click', () => {
+                    currentQuizIndex = 0;
+                    score = 0;
+                    displayCurrentQuiz();
                 });
-                choiceBtn.addEventListener('mouseout', () => {
-                    choiceBtn.style.background = '#f8f9fa';
-                });
-                choiceBtn.addEventListener('click', () => {
-                    const isCorrect = choice === quiz.answer;
-                    showResult(isCorrect, quiz.answer);
-                });
-                choicesDiv.appendChild(choiceBtn);
-            });
-            answerDiv.appendChild(choicesDiv);
-        }
-        
-        quizContainer.appendChild(answerDiv);
-        
-        function showResult(isCorrect, correctAnswer) {
-            // 回答エリアを無効化
-            Array.from(answerDiv.querySelectorAll('button, input')).forEach(el => el.disabled = true);
-            
-            // 結果表示
-            const resultDiv = document.createElement('div');
-            resultDiv.style.padding = '10px';
-            resultDiv.style.marginTop = '10px';
-            resultDiv.style.borderRadius = '4px';
-            resultDiv.style.fontWeight = 'bold';
-            
-            if (isCorrect) {
-                score++;
-                resultDiv.style.background = '#d4edda';
-                resultDiv.style.color = '#155724';
-                resultDiv.innerHTML = `✓ 正解！`;
-            } else {
-                resultDiv.style.background = '#f8d7da';
-                resultDiv.style.color = '#721c24';
-                resultDiv.innerHTML = `✗ 不正解<br/><small style="font-weight:normal;">正解: ${escapeHtml(correctAnswer)}</small>`;
+                return;
             }
-            answerDiv.appendChild(resultDiv);
             
-            // 次へボタン
-            const nextBtn = document.createElement('button');
-            nextBtn.textContent = currentQuizIndex === quizzes.length - 1 ? '完了' : '次へ';
-            nextBtn.style.marginTop = '12px';
-            nextBtn.style.padding = '8px 16px';
-            nextBtn.style.background = '#007bff';
-            nextBtn.style.color = 'white';
-            nextBtn.style.border = 'none';
-            nextBtn.style.borderRadius = '4px';
-            nextBtn.style.cursor = 'pointer';
-            nextBtn.style.width = '100%';
-            nextBtn.addEventListener('click', () => {
-                currentQuizIndex++;
-                displayCurrentQuiz();
-            });
-            answerDiv.appendChild(nextBtn);
+            const quiz = quizzes[currentQuizIndex];
+            
+            // タイトル
+            const titleDiv = document.createElement('div');
+            titleDiv.style.marginBottom = '12px';
+            titleDiv.innerHTML = `<strong>問題 ${currentQuizIndex + 1}/${quizzes.length}</strong>
+                                <div style="width:100%; background:#e0e0e0; height:4px; border-radius:2px; margin:8px 0;">
+                                    <div style="width:${(currentQuizIndex + 1) * 100 / quizzes.length}%; background:#007bff; height:100%; border-radius:2px;"></div>
+                                </div>`;
+            quizContainer.appendChild(titleDiv);
+            
+            // 質問
+            const questionDiv = document.createElement('div');
+            questionDiv.style.marginBottom = '12px';
+            questionDiv.style.fontSize = '1em';
+            questionDiv.style.lineHeight = '1.4';
+            questionDiv.innerHTML = `<strong>Q: ${escapeHtml(quiz.question)}</strong>`;
+            quizContainer.appendChild(questionDiv);
+            
+            // 回答エリア
+            const answerDiv = document.createElement('div');
+            answerDiv.style.marginBottom = '12px';
+            
+            if (quiz.type === 'input') {
+                // 入力問題: テキスト入力
+                const inputDiv = document.createElement('div');
+                inputDiv.style.marginBottom = '8px';
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.placeholder = '答えを入力してください';
+                input.style.width = '100%';
+                input.style.padding = '8px';
+                input.style.boxSizing = 'border-box';
+                input.style.border = '1px solid #ccc';
+                input.style.borderRadius = '4px';
+                inputDiv.appendChild(input);
+                answerDiv.appendChild(inputDiv);
+                
+                // 送信ボタン
+                const submitBtn = document.createElement('button');
+                submitBtn.textContent = '回答';
+                submitBtn.style.padding = '8px 16px';
+                submitBtn.style.background = '#28a745';
+                submitBtn.style.color = 'white';
+                submitBtn.style.border = 'none';
+                submitBtn.style.borderRadius = '4px';
+                submitBtn.style.cursor = 'pointer';
+                submitBtn.style.width = '100%';
+                submitBtn.addEventListener('click', () => {
+                    const userAnswer = input.value.trim();
+                    const correctAnswer = quiz.answer.trim();
+                    const isCorrect = userAnswer.toLowerCase() === correctAnswer.toLowerCase();
+                    
+                    showResult(isCorrect, correctAnswer);
+                });
+                answerDiv.appendChild(submitBtn);
+            } else if (quiz.type === 'mcq') {
+                // 選択肢問題
+                const choicesDiv = document.createElement('div');
+                quiz.choices.forEach((choice, idx) => {
+                    const choiceBtn = document.createElement('button');
+                    choiceBtn.textContent = choice;
+                    choiceBtn.style.display = 'block';
+                    choiceBtn.style.width = '100%';
+                    choiceBtn.style.padding = '12px 14px';
+                    choiceBtn.style.marginBottom = '8px';
+                    choiceBtn.style.background = '#ffffff';
+                    choiceBtn.style.color = '#333';
+                    choiceBtn.style.border = '2px solid #007bff';
+                    choiceBtn.style.borderRadius = '6px';
+                    choiceBtn.style.cursor = 'pointer';
+                    choiceBtn.style.textAlign = 'left';
+                    choiceBtn.style.fontSize = '0.95em';
+                    choiceBtn.style.fontWeight = '500';
+                    choiceBtn.style.transition = 'all 0.2s ease';
+                    choiceBtn.addEventListener('mouseover', () => {
+                        choiceBtn.style.background = '#007bff';
+                        choiceBtn.style.color = '#ffffff';
+                        choiceBtn.style.transform = 'translateY(-2px)';
+                        choiceBtn.style.boxShadow = '0 4px 8px rgba(0, 123, 255, 0.3)';
+                    });
+                    choiceBtn.addEventListener('mouseout', () => {
+                        choiceBtn.style.background = '#ffffff';
+                        choiceBtn.style.color = '#333';
+                        choiceBtn.style.transform = 'translateY(0)';
+                        choiceBtn.style.boxShadow = 'none';
+                    });
+                    choiceBtn.addEventListener('click', () => {
+                        const isCorrect = choice === quiz.answer;
+                        showResult(isCorrect, quiz.answer);
+                    });
+                    choicesDiv.appendChild(choiceBtn);
+                });
+                answerDiv.appendChild(choicesDiv);
+            }
+            
+            quizContainer.appendChild(answerDiv);
+            
+            function showResult(isCorrect, correctAnswer) {
+                // 回答エリアを無効化
+                Array.from(answerDiv.querySelectorAll('button, input')).forEach(el => el.disabled = true);
+                
+                // 結果表示
+                const resultDiv = document.createElement('div');
+                resultDiv.style.padding = '10px';
+                resultDiv.style.marginTop = '10px';
+                resultDiv.style.borderRadius = '4px';
+                resultDiv.style.fontWeight = 'bold';
+                
+                if (isCorrect) {
+                    score++;
+                    resultDiv.style.background = '#d4edda';
+                    resultDiv.style.color = '#155724';
+                    resultDiv.innerHTML = `✓ 正解！`;
+                } else {
+                    resultDiv.style.background = '#f8d7da';
+                    resultDiv.style.color = '#721c24';
+                    resultDiv.innerHTML = `✗ 不正解<br/><small style="font-weight:normal;">正解: ${escapeHtml(correctAnswer)}</small>`;
+                }
+                
+                // 解説ボタンを追加
+                const explainBtn = document.createElement('button');
+                explainBtn.textContent = '💡 解説';
+                explainBtn.style.marginLeft = '8px';
+                explainBtn.style.padding = '4px 8px';
+                explainBtn.style.background = '#17a2b8';
+                explainBtn.style.color = 'white';
+                explainBtn.style.border = 'none';
+                explainBtn.style.borderRadius = '4px';
+                explainBtn.style.cursor = 'pointer';
+                explainBtn.style.fontSize = '0.85em';
+                explainBtn.style.marginTop = '8px';
+                let explainShown = false;
+                explainBtn.addEventListener('click', async () => {
+                    if (explainShown) {
+                        // 解説を非表示
+                        const explainBox = resultDiv.querySelector('.explain-box');
+                        if (explainBox) {
+                            resultDiv.removeChild(explainBox);
+                        }
+                        explainShown = false;
+                        explainBtn.textContent = '💡 解説';
+                    } else {
+                        // 解説を取得・表示
+                        explainBtn.textContent = '⏳ 取得中...';
+                        explainBtn.disabled = true;
+                        try {
+                            // クイズオブジェクトから説明がある場合はそれを使用、ない場合は質問から生成
+                            const explainPrompt = quiz.explanation || quiz.question;
+                            const explainRes = await fetch('/ai/explain', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ code: explainPrompt })
+                            });
+                            explainBtn.disabled = false;
+                            if (explainRes.ok) {
+                                const explainData = await explainRes.json();
+                                const explainBox = document.createElement('div');
+                                explainBox.className = 'explain-box';
+                                explainBox.style.marginTop = '8px';
+                                explainBox.style.padding = '8px';
+                                explainBox.style.background = '#e7f3ff';
+                                explainBox.style.borderLeft = '4px solid #17a2b8';
+                                explainBox.style.fontSize = '0.9em';
+                                explainBox.style.color = '#004d73';
+                                explainBox.style.lineHeight = '1.5';
+                                const explanation = (explainData.explanation || '解説を生成できませんでした').substring(0, 500);
+                                explainBox.innerHTML = `<strong>解説:</strong> ${escapeHtml(explanation)}`;
+                                resultDiv.appendChild(explainBox);
+                                explainShown = true;
+                                explainBtn.textContent = '▲ 解説を閉じる';
+                            } else {
+                                explainBtn.textContent = '💡 解説';
+                                alert('解説の取得に失敗しました');
+                            }
+                        } catch (err) {
+                            explainBtn.textContent = '💡 解説';
+                            explainBtn.disabled = false;
+                            alert('解説の取得に失敗しました: ' + err);
+                        }
+                    }
+                });
+                resultDiv.appendChild(explainBtn);
+                answerDiv.appendChild(resultDiv);
+                
+                // 次へボタン
+                const nextBtn = document.createElement('button');
+                nextBtn.textContent = currentQuizIndex === quizzes.length - 1 ? '完了' : '次へ';
+                nextBtn.style.marginTop = '12px';
+                nextBtn.style.padding = '8px 16px';
+                nextBtn.style.background = '#007bff';
+                nextBtn.style.color = 'white';
+                nextBtn.style.border = 'none';
+                nextBtn.style.borderRadius = '4px';
+                nextBtn.style.cursor = 'pointer';
+                nextBtn.style.width = '100%';
+                nextBtn.addEventListener('click', () => {
+                    currentQuizIndex++;
+                    displayCurrentQuiz();
+                });
+                answerDiv.appendChild(nextBtn);
+            }
         }
+        
+        container.appendChild(quizContainer);
+        displayCurrentQuiz();
     }
-    
-    container.appendChild(quizContainer);
-    displayCurrentQuiz();
-}
 });

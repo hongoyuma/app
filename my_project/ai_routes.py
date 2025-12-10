@@ -234,187 +234,99 @@ async def explain(payload: CodePayload):
         }
 
 
-def _get_code_purpose(code: str) -> str:
-    """コードの目的を判定して説明文を生成"""
-    code_lower = code.lower()
-    
-    # アルゴリズムの判定
-    if "fibonacci" in code_lower:
-        return "フィボナッチ数列を計算する再帰関数"
-    elif any(kw in code_lower for kw in ["bubble_sort", "bubble sort"]):
-        return "バブルソートで配列をソートする関数"
-    elif any(kw in code_lower for kw in ["quick_sort", "quick sort"]):
-        return "クイックソートで配列をソートする関数"
-    elif any(kw in code_lower for kw in ["merge_sort", "merge sort"]):
-        return "マージソートで配列をソートする関数"
-    elif any(kw in code_lower for kw in ["binary_search", "binary search"]):
-        return "二分探索で要素を探索する関数"
-    elif any(kw in code_lower for kw in ["linear_search", "linear search"]):
-        return "線形探索で要素を探索する関数"
-    elif "[" in code and " for " in code and "]" in code:
-        return "リスト内包表記でリストを生成する処理"
-    elif "dict" in code_lower or ("'" in code and "[" in code and "]" in code):
-        return "辞書を操作して値を取得・更新する処理"
-    elif "factorial" in code_lower:
-        return "階乗を計算する再帰関数"
-    elif "prime" in code_lower:
-        return "素数判定を行う関数"
-    else:
-        return "Pythonコード処理"
-
-
-def _generate_python_quiz(code: str, n: int) -> List[dict]:
-    """Pythonコードのクイズを生成（コマンド判定形式）"""
-    quiz = []
-    try:
-        code_purpose = _get_code_purpose(code)
-        
-        # コード内容の一部を示すスニペット
-        lines = code.split('\n')
-        snippet = '\n'.join(lines[:min(3, len(lines))])
-        if len(lines) > 3:
-            snippet += "\n..."
-        
-        # メインクイズ：このコードの目的は何か
-        main_quiz = {
-            "type": "mcq",
-            "question": f"次のコードの目的は何ですか？\n\n{snippet}",
-            "answer": code_purpose,
-            "choices": [code_purpose]  # 正解を先に入れる
-        }
-        
-        # 選択肢を生成（正解を除く候補から選ぶ）
-        other_choices = [
-            "ソート処理（クイックソート）",
-            "探索処理（二分探索）",
-            "データ変換（リスト内包表記）",
-            "再帰処理（階乗計算）",
-            "素数判定処理",
-            "文字列処理",
-            "ファイル入出力",
-            "グラフアルゴリズム（DFS/BFS）",
-            "動的計画法",
-            "文字列検索（正規表現）",
-            "リストのフィルタリング",
-            "辞書操作",
-        ]
-        
-        # 正解以外の選択肢から8個をランダムに選ぶ
-        import random
-        random.seed(hash(code) % 2**32)  # コードが同じなら同じ選択肢になるように
-        other_choices_selected = random.sample(
-            [c for c in other_choices if c != code_purpose],
-            min(8, len(other_choices))
-        )
-        
-        main_quiz["choices"] = main_quiz["choices"] + other_choices_selected
-        # 選択肢をシャッフル
-        random.shuffle(main_quiz["choices"])
-        
-        quiz.append(main_quiz)
-        
-        # 副問題：コードの特性を答える問題（複数問生成）
-        tree = ast.parse(code)
-        funcs = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
-        has_recursion = any(
-            isinstance(child, ast.Call) and 
-            isinstance(child.func, ast.Name) and 
-            child.func.id == func.name
-            for func in [n for n in tree.body if isinstance(n, ast.FunctionDef)]
-            for child in ast.walk(func)
-        )
-        
-        # 副問題1：関数名穴埋め（あれば）
-        if funcs and len(quiz) < n:
-            func_name = funcs[0]
-            blank_code = code.replace(func_name, "________")
-            first_line = blank_code.split('\n')[0]
-            quiz.append({
-                "type": "fill",
-                "question": f"このコードの関数名として正しいものは？\n\n{first_line}",
-                "answer": func_name,
-                "hint": "関数定義の部分"
-            })
-        
-        # 副問題2：コード特性（再帰、ループなど）
-        if has_recursion and len(quiz) < n:
-            quiz.append({
-                "type": "mcq",
-                "question": "このコードで使用されている処理方式は？",
-                "choices": ["再帰処理", "ループ処理", "並列処理", "非同期処理"],
-                "answer": "再帰処理"
-            })
-        
-        return quiz[:n]
-    except Exception as e:
-        return []
-
-
 @router.post("/generate_quiz")
 async def generate_quiz(payload: CodePayload):
     code = payload.code
-    n = max(1, min(10, payload.n_questions or 3))
+    n = max(1, min(20, payload.n_questions or 10))  # デフォルト10問、最大20問
     
-    # Pythonコードを先に検出（LLMより優先）
-    is_python = re.search(r"^\s*(def|class|import|from|if __name__|async def|@)", code, re.MULTILINE) is not None
+    # 入力問題と選択問題の数を計算（入力問題2割、選択問題8割）
+    num_input = max(1, n // 5)  # 20%
+    num_mcq = n - num_input  # 80%
+    last_exception_msg = None
     
-    if is_python:
-        # Pythonコードは専用ロジックで処理
-        python_quiz = _generate_python_quiz(code, n)
-        if python_quiz:
-            return {"quiz": python_quiz}
-    
-    # LLM でクイズ生成を試みる（Pythonコード以外）
+    # LLMでクイズ生成を試みる
     try:
-        prompt = f"""次のコードに関する日本語クイズを{n}問生成してください。
-JSON形式で以下のいずれかのフォーマットで返してください：
-{{
-  "type": "fill",
-  "question": "穴埋め問題の質問",
-  "answer": "答え",
-  "hint": "ヒント"
-}} または {{
-  "type": "mcq",
-  "question": "選択肢問題の質問",
-  "choices": ["選択肢1", "選択肢2", "選択肢3", "選択肢4"],
-  "answer": "正解の選択肢"
-}}
+        prompt = f"""以下のコードプログラム全体に対して、{n}個の異なるクイズをJSON形式で生成してください。
 
-コード:
+【問題配分】
+- 入力問題（type: input）: 約{num_input}問
+- 選択問題（type: mcq）: 約{num_mcq}問
+
+【重要】必ずJSON配列のみを返してください。説明や他のテキストは含めないでください。マークダウンフォーマットも不要です。
+
+【問題形式】
+入力問題：{{"type": "input", "question": "...", "answer": "...", "explanation": "..."}}
+選択問題：{{"type": "mcq", "question": "...", "choices": ["選択肢1", "選択肢2", "選択肢3", "選択肢4", "選択肢5", "選択肢6"], "answer": "正解", "explanation": "..."}}
+
+【コード全体】
 {code}
 
-JSONの配列のみを返してください（他のテキストは含めないでください）。"""
+【指示】
+- コード全体の構造、ロジック、処理フローを理解しているか確認する多様な問題を作成してください
+- 各行の処理や関数の役割、条件分岐、ループなど異なる観点から出題してください
+- 同じ内容の質問を避け、できるだけ多くの異なる要素をカバーしてください
+- 汎用的な「このコードの目的は何か」のような質問は避ける
+- コード内の具体的な関数名、変数名、メソッド、戻り値、条件式などに基づいた問題にする
+- 各問題に簡潔な解説(explanation)を付けてください
+
+【出力】JSON配列のみ。{n}個の問題を返してください。```jsonなどのマークダウンラッパーは付けないでください："""
+        
         llm_resp = ai_client.call_llm(prompt)
-        if llm_resp and llm_resp.strip().startswith("["):
+
+        if llm_resp and llm_resp.strip():
             import json
             try:
-                data = json.loads(llm_resp)
-                if isinstance(data, list) and len(data) > 0:
-                    return {"quiz": data[:n]}
-            except Exception:
-                pass
-    except Exception:
-        pass
+                # JSON部分を抽出
+                resp_text = llm_resp.strip()
+                # マークダウンコード記号を除去（複数囲みを考慮）
+                if resp_text.startswith("```"):
+                    parts = resp_text.split("```")
+                    resp_text = parts[1] if len(parts) > 1 else resp_text
+                    if resp_text.startswith("json"):
+                        resp_text = resp_text[4:]
 
-    # 最終フォールバック: 汎用クイズ
-    fallback_quiz = [
-        {
-            "type": "mcq",
-            "question": "このコードの主な目的は？",
-            "choices": ["データ処理", "計算", "制御処理", "入出力"],
-            "answer": "計算"
-        },
-        {
-            "type": "fill",
-            "question": "コードの最初の単語は？",
-            "answer": code.split()[0] if code.split() else "code",
-            "hint": "コードの先頭を見てください"
-        },
-        {
-            "type": "mcq",
-            "question": "このコードの行数は？",
-            "choices": [f"{len(code.splitlines())}行", f"{len(code.splitlines())+1}行", f"{len(code.splitlines())-1}行", "不明"],
-            "answer": f"{len(code.splitlines())}行"
-        }
-    ]
-    return {"quiz": fallback_quiz[:n]}
+                # 念のため JSON 配列の開始/終了を探す
+                start_idx = resp_text.find('[')
+                end_idx = resp_text.rfind(']')
+                if start_idx != -1 and end_idx != -1:
+                    resp_text = resp_text[start_idx:end_idx+1]
+
+                resp_text = resp_text.strip()
+
+                # JSON の解析を試みる
+                data = json.loads(resp_text)
+                if isinstance(data, list) and len(data) > 0:
+                    # 各クイズのバリデーション
+                    valid_quizzes = []
+                    for quiz in data:
+                        if quiz.get("type") in ["input", "mcq"] and quiz.get("question") and quiz.get("answer"):
+                            valid_quizzes.append(quiz)
+                    if valid_quizzes:
+                        return {"quiz": valid_quizzes[:n]}
+            except json.JSONDecodeError as je:
+                print(f"JSON解析エラー: {str(je)}")
+                print(f"応答テキスト: {llm_resp[:300]}")
+            except Exception as parse_err:
+                print(f"パース中のエラー: {str(parse_err)}")
+    except Exception as e:
+        import traceback
+        print(f"Error generating quiz: {str(e)}")
+        traceback.print_exc()
+
+    # クイズの生成に失敗した場合のエラーレスポンス
+    return {"error": "クイズの生成に失敗しました。別の操作を試してください。", "quiz": []}
+
+
+@router.post("/test_ai")
+async def test_ai(payload: CodePayload):
+    """AIが正常に動作しているかテストするエンドポイント"""
+    try:
+        test_prompt = "テストです。JSONで{\"status\": \"ok\"}のみを返してください。"
+        llm_resp = ai_client.call_llm(test_prompt)
+        if llm_resp:
+            return {"status": "ok", "response": llm_resp}
+        else:
+            return {"status": "error", "message": "AIからの応答がありません"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
